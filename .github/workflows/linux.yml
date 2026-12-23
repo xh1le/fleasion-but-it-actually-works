@@ -1,0 +1,113 @@
+name: Build Linux Executable
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+env:
+  UPSTREAM_REPO: xh1le/fleasion-but-it-actually-works
+  PYTHONHASHSEED: '0'
+  SOURCE_DATE_EPOCH: '0'
+  LC_ALL: C.UTF-8
+  TZ: UTC
+
+jobs:
+  build-linux:
+    name: Build Fleasion for Linux
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout workflow repository
+        uses: actions/checkout@v7
+
+      - name: Checkout Fleasion source
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ env.UPSTREAM_REPO }}
+          ref: ${{ inputs.ref || 'main' }}
+          path: source
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39 # v8.2.0
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        working-directory: source
+        run: uv python install
+
+      - name: Install Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libegl1 \
+            libgl1 \
+            libxkbcommon-x11-0 \
+            libxcb-cursor0 \
+            libportaudio2 \
+            libpipewire-0.3-0 \
+            libspa-0.2-modules \
+            libpulse0
+
+      - name: Sync locked dependencies
+        working-directory: source
+        run: uv sync --locked --group dev
+
+      - name: Resolve artifact version
+        id: version
+        working-directory: source
+        run: |
+          app_version="$(uv version --short)"
+          source_sha="$(git rev-parse HEAD)"
+          artifact_version="$(
+            GITHUB_SHA="$source_sha" \
+              uv run --no-project --with packaging \
+                python src/fleasion/version.py --artifact-version "$app_version"
+          )"
+          echo "app_version=$app_version" >> "$GITHUB_OUTPUT"
+          echo "artifact_version=$artifact_version" >> "$GITHUB_OUTPUT"
+
+      - name: Build Linux executable
+        working-directory: source
+        run: uv run build
+
+      - name: Verify and stage Linux executable
+        env:
+          ARTIFACT_VERSION: ${{ steps.version.outputs.artifact_version }}
+        run: |
+          set -euo pipefail
+          binary="source/dist/Fleasion-v${ARTIFACT_VERSION}-Linux"
+          if [ ! -f "$binary" ]; then
+            echo "Expected Linux executable not found: $binary" >&2
+            ls -la source/dist >&2 || true
+            exit 1
+          fi
+          file "$binary" | grep -q 'ELF'
+          chmod 755 "$binary"
+          test -x "$binary"
+
+          # Ensure host audio libraries are used rather than runner-specific copies.
+          archive_listing="$(source/.venv/bin/pyi-archive_viewer -b -l "$binary")"
+          if grep -Eiq 'lib(portaudio|asound|jack|pulse|pulsecommon-|pipewire-)' <<< "$archive_listing"; then
+            echo "Linux package must not bundle host audio backend libraries." >&2
+            exit 1
+          fi
+          grep -q 'DracoPy' <<< "$archive_listing"
+
+          mkdir -p out
+          target="out/Fleasion-v${ARTIFACT_VERSION}-Linux"
+          cp "$binary" "$target"
+          chmod 755 "$target"
+          sha256sum "$target" > "${target}.sha256"
+          cat "${target}.sha256"
+
+      - name: Upload Linux executable
+        uses: actions/upload-artifact@v7
+        with:
+          name: Fleasion-v${{ steps.version.outputs.artifact_version }}-Linux
+          path: |
+            out/Fleasion-v${{ steps.version.outputs.artifact_version }}-Linux
+            out/Fleasion-v${{ steps.version.outputs.artifact_version }}-Linux.sha256
+          archive: true
+          if-no-files-found: error
