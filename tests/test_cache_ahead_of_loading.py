@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 import sqlite3
 from typing import TYPE_CHECKING
 from urllib.parse import unquote
 
 import pytest
+from PIL import Image
 
 from fleasion.cache import cache_applier
 from fleasion.cache.rbx_cache_key import blake3_block, content_entry_id
@@ -233,7 +235,39 @@ def test_removed_assets_are_blanked_before_they_are_loaded(cache: Path) -> None:
     bodies = _bodies(cache)
     assert bodies[SOUND_ROW] == cache_applier._bundled_empty('empty.ogg')
     assert {bodies[row] for row in MESH_ROWS} == {cache_applier._bundled_empty('empty.mesh')}
-    assert bodies[IMAGE_ROWS[0]] == cache_applier._bundled_empty('empty.tex')
+    with Image.open(io.BytesIO(bodies[IMAGE_ROWS[0]])) as image:
+        # Sights draw removed images in front of the view, so black would hide it
+        assert image.convert('RGBA').getpixel((0, 0))[3] == 0
+
+
+@pytest.mark.usefixtures('roblox')
+def test_black_images_of_older_versions_become_see_through(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = b'\x89PNG the original'
+    with RbxStorage(cache) as store:
+        store.insert_entries({IMAGE_ROWS[0]: original})
+    config = _Config()
+    config.replacements = {}
+    config.removals = {IMAGE_ID}
+    clear = cache_applier._CLEAR_PNG
+    black = cache_applier._bundled_empty('empty.tex')
+    monkeypatch.setattr(cache_applier, '_CLEAR_PNG', black)
+    cache_applier.CacheApplier(config).apply()
+    assert _bodies(cache)[IMAGE_ROWS[0]] == black
+
+    monkeypatch.setattr(cache_applier, '_CLEAR_PNG', clear)
+    applier = cache_applier.CacheApplier(config)
+    applier.apply()
+    assert _bodies(cache)[IMAGE_ROWS[0]] == clear
+
+    applier.undo_all()
+    assert _bodies(cache) == {IMAGE_ROWS[0]: original}
+
+
+@pytest.mark.parametrize('head', [b'\x89PNG\r\n\x1a\n', b'\xff\xd8\xff\xe0'])
+def test_removed_pictures_get_the_see_through_one(head: bytes) -> None:
+    assert cache_applier._blank_for_body(head + bytes(20)) == (cache_applier._CLEAR_PNG, 'png')
 
 
 @pytest.mark.usefixtures('cache')

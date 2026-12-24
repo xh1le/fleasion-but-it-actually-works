@@ -101,7 +101,12 @@ _TEXTUREPACK_RULE = 'texturepack:remove'
 # Rules whose replacement is a file on this PC
 _FILE_MODES = frozenset({'local', 'sky'})
 
-# Bundled bodies that removal rules write over an asset
+# A 1x1 see-through PNG; empty.tex is black, which hid what is behind a removed image
+_CLEAR_PNG = bytes.fromhex(
+    '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d494441'
+    '5478da63606060600000000500017aa857500000000049454e44ae426082'
+)
+# Written for removed assets, by this version or an earlier one
 _BLANK_ASSETS = ('empty.mesh', 'empty.ogg', 'empty.mp3', 'empty.tex')
 _RGBA_PIXEL_BYTES = 4
 _DOWNLOAD_WORKERS = 8
@@ -212,8 +217,8 @@ def _blank_for_body(body: bytes) -> tuple[bytes | None, str]:
         kind, name = 'ogg', 'empty.ogg'
     elif head[:3] == b'ID3' or (len(head) > 1 and head[0] == 0xFF and (head[1] & 0xE0) == 0xE0):
         kind, name = 'mp3', 'empty.mp3'
-    elif head.startswith(b'\x89PNG'):
-        kind, name = 'png', 'empty.tex'  # bundled 1x1 PNG
+    elif head.startswith((b'\x89PNG', b'\xff\xd8\xff')):
+        return _CLEAR_PNG, 'png'
     elif head.startswith(KTX2_MAGIC):
         return _solid_ktx2(b'\x00\x00\x00\x00'), 'ktx2'
     else:
@@ -921,6 +926,9 @@ class CacheApplier:
                     return False
                 if fingerprint(entry.body) != (rec.written_md5, rec.written_size):
                     return False
+                if mode == 'remove' and _blank_for_body(entry.body)[0] != entry.body:
+                    # Blanked by a version that used another body
+                    return False
         return True
 
     def _write_row(
@@ -1177,6 +1185,7 @@ class CacheApplier:
         if any('|remove|' in rule for rule in turned_off) or not any(
             '|remove|' in rule for rule in active_rules
         ):
+            tails.append((_CLEAR_PNG, 0))
             tails.extend((body, 0) for name in _BLANK_ASSETS if (body := _bundled_empty(name)))
             solid = _solid_ktx2(bytes(_RGBA_PIXEL_BYTES))
             if solid is not None:
