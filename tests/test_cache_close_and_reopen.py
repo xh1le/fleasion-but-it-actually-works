@@ -1,4 +1,4 @@
-"""Closing Fleasion undoes its replacements, and reopening it is quick."""
+"""Closing Fleasion clears its replacements, and reopening it is quick."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from fleasion.cache.rbx_storage import MAGIC, RbxStorage, parse_rbxh, rbxh_check
 from fleasion.cache.replacement_store import ReplacementStore
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
     from pathlib import Path
 
 ORIGINAL = b'original asset ' * 4
@@ -80,7 +81,7 @@ def _serve(monkeypatch: pytest.MonkeyPatch, *answers: bytes | None) -> list[str]
     return asked
 
 
-def test_closing_puts_the_originals_back(cache: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_closing_clears_the_replacements(cache: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _serve(monkeypatch, REPLACEMENT)
     service = CacheReplacementService(_Config())
     service.start()
@@ -92,22 +93,22 @@ def test_closing_puts_the_originals_back(cache: Path, monkeypatch: pytest.Monkey
     service.stop()
 
     assert not service.running
-    assert _body(cache) == ORIGINAL
+    assert _body(cache) is None
 
 
 def test_closing_tries_again_while_the_cache_is_locked(
     cache: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _serve(monkeypatch, REPLACEMENT)
-    replace = RbxStorage.replace_entry_body
+    delete = RbxStorage.delete_entries
     failures = [sqlite3.OperationalError('database is locked')]
 
-    def locked_once(self: RbxStorage, entry_id: str, body: bytes) -> bool:
-        if body == ORIGINAL and failures:
+    def locked_once(self: RbxStorage, ids: Iterable[str]) -> int:
+        if failures:
             raise failures.pop()
-        return replace(self, entry_id, body)
+        return delete(self, ids)
 
-    monkeypatch.setattr(RbxStorage, 'replace_entry_body', locked_once)
+    monkeypatch.setattr(RbxStorage, 'delete_entries', locked_once)
     service = CacheReplacementService(_Config())
     service.start()
     deadline = time.monotonic() + TIMEOUT
@@ -116,7 +117,7 @@ def test_closing_tries_again_while_the_cache_is_locked(
     service.stop()
 
     assert not failures
-    assert _body(cache) == ORIGINAL
+    assert _body(cache) is None
 
 
 def test_a_failed_download_is_tried_again_next_pass(
@@ -136,6 +137,9 @@ def test_reopening_downloads_nothing_again(cache: Path, monkeypatch: pytest.Monk
     first = cache_applier.CacheApplier(_Config())
     first.apply()
     first.undo_all()
+    # Roblox downloads the original again
+    with RbxStorage(cache) as store:
+        store.insert_entries({ENTRY_ID: ORIGINAL})
 
     cache_applier.CacheApplier(_Config()).apply()
 

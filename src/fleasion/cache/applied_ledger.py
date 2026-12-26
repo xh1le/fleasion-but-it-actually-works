@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
@@ -158,6 +159,15 @@ class AppliedLedger:
         if rec != new:
             entries[entry_id] = new
             self._dirty = True
+
+    def clear(self, db_path: Path) -> None:
+        """Drop every record of one database, then the originals saved for it."""
+        store_key = self.store_key(db_path)
+        if self._records.pop(store_key, None) is not None:
+            self._dirty = True
+        # Saved first: if Fleasion is closed meanwhile, only unused files are left
+        self.save()
+        shutil.rmtree(self._root / store_key, ignore_errors=True)
 
     def forget(self, db_path: Path, entry_id: str) -> None:
         """Drop an entry's record and its saved original."""

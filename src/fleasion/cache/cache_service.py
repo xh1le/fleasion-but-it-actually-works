@@ -83,8 +83,8 @@ class CacheReplacementService:
             self._thread.start()
             log_buffer.log('Cache', 'Cache-replacement service started')
 
-    def stop(self, *, timeout: float = 15.0) -> None:
-        """Undo the replacements and end the worker thread."""
+    def stop(self, *, timeout: float = 30.0) -> None:
+        """Clear the replacements and end the worker thread."""
         with self._lock:
             thread = self._thread
             if thread is None:

@@ -724,10 +724,10 @@ class CacheApplier:
         return report
 
     def undo_all(self) -> ApplyReport:
-        """Put back everything Fleasion wrote, for when it closes.
+        """Clear everything Fleasion wrote out of the cache, for when it closes.
 
-        Nothing keeps the replacements up to date after that, so Roblox gets its
-        own assets back, just as it gets its own FastFlags back.
+        Nothing keeps the replacements up to date after that, and Studio reads the
+        same cache, so both have to get their own assets again.
         """
         report = ApplyReport()
         for key, meta in self._index_meta.items():
@@ -775,12 +775,12 @@ class CacheApplier:
             if report.restored:
                 log_buffer.log(
                     'Cache',
-                    f'Replacements off: put {report.restored} assets back; '
-                    'rejoin the game to see the originals',
+                    f'Replacements off: cleared {report.restored} replaced assets; '
+                    'rejoin the game or reopen Studio to see the originals',
                 )
             if report.restore_failed:
                 log_buffer.log(
-                    'Cache', f'{report.restore_failed} assets could not be put back yet, retrying'
+                    'Cache', f'{report.restore_failed} assets could not be cleared yet, retrying'
                 )
             return
         log_buffer.log('Cache', f'Cache apply: {report.summary()}')
@@ -1054,6 +1054,8 @@ class CacheApplier:
         missing: dict[str, bytes] = {}
         broken = 0
         for cdn_hash in sorted(seen.keys() | _known_pack_hashes()):
+            if self._should_stop():
+                break
             entry_id = content_entry_id(cdn_hash, TEXTURE_PACK_TYPE_ID)
             if entry_id is None:
                 continue
@@ -1122,7 +1124,10 @@ class CacheApplier:
         rules_changed = active_rules != self._settled_rules
         for store in stores:
             try:
-                self._restore_disabled(store, active_rules, report)
+                if active_rules:
+                    self._restore_disabled(store, active_rules, report)
+                else:
+                    report.restored += self._clear_recorded(store)
                 if rules_changed:
                     report.restored += self._drop_unrecorded(store, active_rules)
             except Exception as exc:
@@ -1132,6 +1137,19 @@ class CacheApplier:
                 )
         if not report.restore_failed:
             self._settled_rules = active_rules
+
+    def _clear_recorded(self, store: RbxStorage) -> int:
+        """Drop every entry Fleasion ever wrote, for when nothing is replaced any more.
+
+        Roblox and Studio share this cache and download the originals again. That
+        also gets rid of entries whose saved original was itself a replacement.
+        """
+        records = self._ledger.records(store.db_path)
+        if not records:
+            return 0
+        dropped = store.delete_entries(records)
+        self._ledger.clear(store.db_path)
+        return dropped
 
     def _restore_disabled(
         self, store: RbxStorage, active_rules: set[str], report: ApplyReport
@@ -1191,7 +1209,7 @@ class CacheApplier:
             if solid is not None:
                 # Any colour: only the single pixel at the end differs
                 tails.append((solid[:-_RGBA_PIXEL_BYTES], _RGBA_PIXEL_BYTES))
-        dropped = 0
+        found: set[str] = set()
         for tail, trailing in tails:
             for entry_id in store.inline_entries_ending_with(tail, trailing):
                 if self._ledger.has(store.db_path, entry_id):
@@ -1199,8 +1217,8 @@ class CacheApplier:
                 blob = store.read_blob(entry_id)
                 entry = parse_rbxh(blob) if blob else None
                 if entry is not None and len(entry.body) == len(tail) + trailing:
-                    dropped += int(store.delete_entry(entry_id))
-        return dropped
+                    found.add(entry_id)
+        return store.delete_entries(found) if found else 0
 
     @staticmethod
     def _load_pack_hash_map() -> dict[str, str]:

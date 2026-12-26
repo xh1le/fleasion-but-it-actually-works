@@ -1,4 +1,4 @@
-"""Turning replacements off has to put every replaced cache entry back."""
+"""Turning replacements off has to clear every replaced cache entry."""
 
 from __future__ import annotations
 
@@ -103,7 +103,7 @@ def _replaced(db: Path) -> tuple[_Config, cache_applier.CacheApplier]:
     return config, applier
 
 
-def test_turning_off_restores_without_reading_the_whole_cache(
+def test_turning_off_clears_without_reading_the_whole_cache(
     cache: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     config, _applier = _replaced(cache)
@@ -117,8 +117,49 @@ def test_turning_off_restores_without_reading_the_whole_cache(
     report = cache_applier.CacheApplier(config).apply()
 
     assert report.restored == 2
+    # Gone, so Roblox and Studio download the originals again
+    assert _body(cache, _entry_id(1)) is None
+    assert _body(cache, _entry_id(2)) is None
+
+
+def test_turning_off_clears_replacements_saved_as_originals(
+    cache: Path, tmp_path: Path
+) -> None:
+    config, _applier = _replaced(cache)
+    for backup in (tmp_path / 'applied').rglob('*.bin'):
+        backup.write_bytes(b'an older replacement')
+    config.proxy_features_enabled = False
+    cache_applier.CacheApplier(config).apply()
+
+    assert _body(cache, _entry_id(1)) is None
+    assert not list((tmp_path / 'applied').rglob('*.bin'))
+
+
+def test_turning_one_rule_off_restores_only_its_asset(cache: Path) -> None:
+    config, applier = _replaced(cache)
+    del config.replacements[ASSET_ID]
+    applier.apply()
+
     assert _body(cache, _entry_id(1)) == ORIGINAL
-    assert _body(cache, _entry_id(2)) == LARGE_ORIGINAL
+    assert _body(cache, _entry_id(2)) == REPLACEMENT
+
+
+def test_clearing_thousands_of_entries_takes_one_commit(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids = [_entry_id(number) for number in range(100, 5100)]
+    with RbxStorage(cache) as store:
+        store.insert_entries(dict.fromkeys(ids, REPLACEMENT))
+        monkeypatch.setattr(RbxStorage, 'delete_entry', lambda *_args: pytest.fail('one by one'))
+        assert store._con is not None
+        commits: list[str] = []
+        store._con.set_trace_callback(
+            lambda sql: commits.append(sql) if sql.startswith('COMMIT') else None
+        )
+        assert store.delete_entries(ids) == len(ids)
+        assert len(commits) == 1
+    assert _body(cache, ids[0]) is None
+    assert _body(cache, _entry_id(1)) == ORIGINAL
 
 
 def test_every_write_is_recorded_before_the_pass_ends(
@@ -170,16 +211,16 @@ def test_failed_restore_keeps_its_record_and_is_retried(
     config.proxy_features_enabled = False
     with monkeypatch.context() as patch:
 
-        def locked(*_args: object) -> bool:
+        def locked(*_args: object) -> int:
             raise PermissionError('in use by Roblox')
 
-        patch.setattr(RbxStorage, 'replace_entry_body', locked)
+        patch.setattr(RbxStorage, 'delete_entries', locked)
         report = applier.apply()
-        assert (report.restored, report.restore_failed) == (0, 2)
+        assert (report.restored, report.restore_failed) == (0, 1)
 
     report = applier.apply()
     assert (report.restored, report.restore_failed) == (2, 0)
-    assert _body(cache, _entry_id(1)) == ORIGINAL
+    assert _body(cache, _entry_id(1)) is None
 
 
 def test_turning_off_interrupts_a_running_pass(
@@ -202,12 +243,12 @@ def test_turning_off_interrupts_a_running_pass(
     try:
         assert _wait_for(cache, REPLACEMENT)
         config.proxy_features_enabled = False
-        assert _wait_for(cache, ORIGINAL)
+        assert _wait_for(cache, None)
     finally:
         service.stop()
 
 
-def _wait_for(db: Path, body: bytes, timeout: float = 8.0) -> bool:
+def _wait_for(db: Path, body: bytes | None, timeout: float = 8.0) -> bool:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if _body(db, _entry_id(1)) == body:

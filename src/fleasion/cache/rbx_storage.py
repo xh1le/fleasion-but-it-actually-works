@@ -46,7 +46,7 @@ from typing import TYPE_CHECKING
 import xxhash
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterable
 
 # The XXH32 seed Roblox uses for the RBXH header/body checksums. Recovered by
 # brute force and verified against a live 0.751 cache (every non-empty
@@ -601,6 +601,26 @@ class RbxStorage:
         except OSError:
             pass
         return cur.rowcount > 0
+
+    def delete_entries(self, ids: Iterable[str]) -> int:
+        """Drop many entries in one commit; return how many there were.
+
+        One commit per entry takes seconds for thousands of them, which is longer
+        than Fleasion has while it closes.
+        """
+        assert self._con is not None
+        wanted = list(ids)
+        dropped = 0
+        with self._con:
+            for id_hex in wanted:
+                cur = self._con.execute('DELETE FROM files WHERE id = ?', (bytes.fromhex(id_hex),))
+                dropped += cur.rowcount
+        for id_hex in wanted:
+            try:
+                self._blob_path(id_hex).unlink()
+            except OSError:
+                pass
+        return dropped
 
     @staticmethod
     def _atomic_write(path: Path, data: bytes) -> None:

@@ -184,7 +184,7 @@ def test_added_rows_look_like_the_ones_roblox_writes(cache: Path, roblox: _Roblo
     assert entry.body_sum == rbxh_checksum(large)
 
 
-def test_turning_off_takes_added_rows_out_again(cache: Path, roblox: _Roblox) -> None:
+def test_turning_off_takes_all_rows_out_again(cache: Path, roblox: _Roblox) -> None:
     config = _Config()
     with RbxStorage(cache) as store:
         store.insert_entries({SOUND_ROW: roblox.bodies[SOUND_ID] or b''})
@@ -193,8 +193,7 @@ def test_turning_off_takes_added_rows_out_again(cache: Path, roblox: _Roblox) ->
     report = cache_applier.CacheApplier(config).apply()
 
     assert report.restored == 6
-    # Only the sound had been loaded by the game before
-    assert _bodies(cache) == {SOUND_ROW: roblox.bodies[SOUND_ID]}
+    assert _bodies(cache) == {}
 
 
 def test_rows_are_remembered_when_roblox_cannot_be_asked(
@@ -262,7 +261,7 @@ def test_black_images_of_older_versions_become_see_through(
     assert _bodies(cache)[IMAGE_ROWS[0]] == clear
 
     applier.undo_all()
-    assert _bodies(cache) == {IMAGE_ROWS[0]: original}
+    assert _bodies(cache) == {}
 
 
 @pytest.mark.parametrize('head', [b'\x89PNG\r\n\x1a\n', b'\xff\xd8\xff\xe0'])
