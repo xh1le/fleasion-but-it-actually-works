@@ -202,6 +202,7 @@ def test_clearing_the_cache_keeps_records_that_are_still_needed(
     monkeypatch.setattr(platform_windows, 'STORAGE_DB', db)
     monkeypatch.setattr(platform_windows, 'STORAGE_DB_GDK', db)
     monkeypatch.setattr(platform_windows, 'is_roblox_running', lambda: False)
+    monkeypatch.setattr(platform_windows, 'is_studio_running', lambda: False)
     if locked:
         monkeypatch.setattr(platform_windows, '_delete_storage_family', lambda *_args: None)
 

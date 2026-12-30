@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, TypeGuard
 
+from ..cache.arms import ArmsChoice
 from ..cache.audio_volume import DEFAULT_VOLUME, clamp_volume
 from ..utils.paths import CONFIG_DIR, CONFIG_FILE, CONFIGS_FOLDER
 from .fast_flags import normalize_fast_flags
@@ -269,6 +270,13 @@ DEFAULT_SETTINGS = {
     # Name of the custom sky, empty for the normal one
     'custom_sky': '',
     'custom_sky_in_games': True,
+    # First-person arms: a preset's name, or a look of the player's own
+    'arms': {},
+    # Take the replacements out of the shared cache while Studio is open
+    'keep_studio_unmodified': True,
+    # Brighten the screen while the game is in front, in percent
+    'brighten_enabled': False,
+    'brighten_strength': 40,
     'proxy_mode': 'env',
     # Linux client selection is registry-backed. Sober is the only registered
     # implementation today; ``auto`` leaves room for future backends.
@@ -915,6 +923,51 @@ class ConfigManager:
     def custom_sky_in_games(self, value: bool):
         """Set whether the custom sky also replaces the skies games set themselves."""
         self.settings['custom_sky_in_games'] = value
+        self._save_settings()
+
+    @property
+    def arms(self) -> ArmsChoice:
+        """Get the chosen look of the first-person arms."""
+        return ArmsChoice.load(self.settings.get('arms'))
+
+    @arms.setter
+    def arms(self, value: ArmsChoice):
+        """Set the look of the first-person arms."""
+        self.settings['arms'] = value.save()
+        self._save_settings()
+
+    @property
+    def keep_studio_unmodified(self) -> bool:
+        """Get whether replacements are taken out while Roblox Studio is open."""
+        return bool(self.settings.get('keep_studio_unmodified', True))
+
+    @keep_studio_unmodified.setter
+    def keep_studio_unmodified(self, value: bool):
+        """Set whether replacements are taken out while Roblox Studio is open."""
+        self.settings['keep_studio_unmodified'] = value
+        self._save_settings()
+
+    @property
+    def brighten_enabled(self) -> bool:
+        """Get whether the screen is brightened while the game is in front."""
+        return bool(self.settings.get('brighten_enabled', False))
+
+    @brighten_enabled.setter
+    def brighten_enabled(self, value: bool):
+        """Set whether the screen is brightened while the game is in front."""
+        self.settings['brighten_enabled'] = value
+        self._save_settings()
+
+    @property
+    def brighten_strength(self) -> int:
+        """Get how much dark areas are brightened, from 1 to 100."""
+        value = self.settings.get('brighten_strength', 40)
+        return min(max(value, 1), 100) if isinstance(value, int) else 40
+
+    @brighten_strength.setter
+    def brighten_strength(self, value: int):
+        """Set how much dark areas are brightened, from 1 to 100."""
+        self.settings['brighten_strength'] = value
         self._save_settings()
 
     @property

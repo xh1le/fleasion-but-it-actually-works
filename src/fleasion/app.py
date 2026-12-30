@@ -59,6 +59,7 @@ from .utils import (
     wait_for_roblox_exit,
 )
 from .utils.microprofiler import start_microprofiler
+from .utils.studio_cache import studio_shares_cache
 
 _SINGLE_INSTANCE_KEY = 'FleasionSingleInstance'
 _SINGLE_INSTANCE_CONTROL_SERVER = 'FleasionSingleInstanceControl'
@@ -3626,6 +3627,10 @@ class RobloxExitMonitor(QObject):
                         'Cache',
                         'Roblox exited; keeping its cache because cache injection is active',
                     )
+                elif studio_shares_cache():
+                    log_buffer.log(
+                        'Cache', 'Roblox exited; keeping its cache because Studio is using it'
+                    )
                 else:
                     log_buffer.log('Cache', 'Roblox exited, deleting cache...')
                     run_in_thread(self._delete_cache_background)()
@@ -4584,6 +4589,10 @@ def main():
         mod_manager.clear_managed_file_read_only()
         proxy_master.stop()
         try:
+            screen_brightener.stop()
+        except NameError, AttributeError:
+            pass
+        try:
             if cache_replacement_service is not None:
                 cache_replacement_service.stop()
         except NameError, AttributeError:
@@ -4695,6 +4704,14 @@ def main():
         atexit.register(cache_replacement_service.stop)
     except Exception as exc:
         log_buffer.log('Cache', f'Cache-replacement service failed to start: {exc}')
+
+    # Brightens dark maps while Roblox is in front, when the player asked for it
+    from .utils.screen_brightener import ScreenBrightener
+
+    screen_brightener = ScreenBrightener(config_manager)
+    screen_brightener.start()
+    app.aboutToQuit.connect(screen_brightener.stop)
+    atexit.register(screen_brightener.stop)
 
     # Env Proxy owns the selected Player/client lifecycle independently of Studio.
     from .proxy.env_lifecycle import EnvProxyLifecycleController

@@ -1076,6 +1076,11 @@ def is_studio_running() -> bool:
     return _find_pid(ROBLOX_STUDIO_PROCESS) is not None
 
 
+def running_studio_exes() -> dict[int, Path | None]:
+    """Return the exe path of every open Studio by process id."""
+    return {pid: _query_exe_path(pid) for pid in _find_pids(ROBLOX_STUDIO_PROCESS)}
+
+
 def get_roblox_player_exe_path() -> Optional[Path]:
     """Return the full executable path of the running RobloxPlayerBeta.exe, or None."""
     pid = _find_pid(ROBLOX_PROCESS)
@@ -1720,6 +1725,16 @@ def _summarize_cache_messages(messages: list[str]) -> list[str]:
 def delete_cache() -> list[str]:
     """Delete Roblox cache with cleanup. Returns list of status messages."""
     messages = []
+
+    if is_studio_running():
+        from .studio_cache import studio_shares_cache
+
+        if studio_shares_cache():
+            # Studio holds the database open, so only the files it points at would go,
+            # which leaves Studio without the assets of the open place
+            messages.append('Roblox Studio is open and uses the same cache; close it first')
+            messages.append('Cache deletion aborted')
+            return messages
 
     if is_roblox_running():
         messages.append('Roblox is running, terminating...')

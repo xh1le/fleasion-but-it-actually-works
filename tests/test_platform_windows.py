@@ -242,6 +242,7 @@ def test_delete_cache_resets_live_replacement_routes(monkeypatch, tmp_path):
     module.STORAGE_DB = db_path
     module.STORAGE_DB_GDK = db_path
     monkeypatch.setattr(module, 'is_roblox_running', lambda: False)
+    monkeypatch.setattr(module, 'is_studio_running', lambda: False)
     sys.modules['fleasion.utils.paths'].APP_CACHE_DIR = app_cache
 
     proxy_pkg = types.ModuleType('fleasion.proxy')

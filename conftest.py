@@ -118,3 +118,15 @@ def _isolate_roblox_launchers(tmp_path, monkeypatch):
     monkeypatch.setattr(roblox_launchers, 'CONFIG_FILE', tmp_path / 'isolated-settings.json')
     monkeypatch.setattr(roblox_launchers, 'LOCAL_APPDATA', tmp_path / 'isolated-localappdata')
     monkeypatch.setattr(roblox_launchers, 'roaming_appdata', lambda: tmp_path / 'isolated-roaming')
+
+
+@pytest.fixture(autouse=True)
+def _isolate_roblox_studio(tmp_path, monkeypatch):
+    """Keep tests from changing the settings of the developer's real Roblox Studio."""
+    from fleasion.utils import studio_cache
+
+    monkeypatch.setattr(studio_cache, 'LOCAL_APPDATA', tmp_path / 'isolated-localappdata')
+    monkeypatch.setattr(studio_cache, 'STORAGE_DB', tmp_path / 'isolated-storage' / 'rbx-storage.db')
+    monkeypatch.setattr(studio_cache, '_PROGRAM_FILES', ())
+    monkeypatch.setattr(studio_cache, '_running_studios', dict)
+    monkeypatch.setattr(studio_cache, '_reported', set())

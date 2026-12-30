@@ -1,5 +1,6 @@
 """System tray implementation."""
 
+from .cache.studio_guard import paused_for_studio
 from .localization import tr, tr_count
 
 import ctypes
@@ -259,6 +260,9 @@ class SystemTray:
 
         # Apply initial theme
         ThemeManager.apply_theme(self.config_manager.theme)
+
+        if roblox_monitor is not None:
+            roblox_monitor.player_status_changed.connect(self._on_player_status_changed)
 
         # Connect tray activation signal
         self.tray.activated.connect(self._on_tray_activated)
@@ -971,8 +975,21 @@ class SystemTray:
             return
 
         self._dashboard_close_notice_shown = True
+        self._show_notice(tr('tray.dashboard_closed_notice'))
+
+    def _on_player_status_changed(self, is_running: bool) -> None:
+        """Say why nothing is replaced when a game starts next to Studio."""
+        if (
+            is_running
+            and self.config_manager.proxy_features_enabled
+            and self.config_manager.uses_cache_injection
+            and paused_for_studio(self.config_manager)
+        ):
+            self._show_notice(tr('tray.paused_for_studio_notice'))
+
+    def _show_notice(self, message: str) -> None:
+        """Show a message by the tray icon."""
         title = APP_NAME
-        message = tr('tray.dashboard_closed_notice')
         icon_path = get_icon_path()
 
         if sys.platform.startswith('linux') and _is_xfce_desktop():

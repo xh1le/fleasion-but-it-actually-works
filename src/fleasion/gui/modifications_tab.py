@@ -73,6 +73,8 @@ from ..modifications.stash_paths import resource_stash_dir
 from ..utils import APP_CACHE_DIR, log_buffer, open_folder
 from ..utils.http import http_get
 from ..utils.threading import run_in_thread
+from .arms_picker import ArmsPicker
+from .brighten_controls import BrightenControls
 from .file_drop import FileDropLineEdit, local_file_path_example
 from .sky_picker import SkyPicker
 from .theme import ThemeManager
@@ -4294,6 +4296,22 @@ class ModificationsTab(QWidget):
         fflag_section.add_widget(self._fflag_widget)
 
         self._container_layout.addWidget(fflag_section)
+
+        # Arms, which are replaced through the cache
+        if getattr(self._config_manager, 'uses_cache_injection', False) and hasattr(
+            self._config_manager, 'arms'
+        ):
+            arms_section = CollapsibleSection(tr('modifications.section.arms'), expanded=True)
+            self._arms_picker = ArmsPicker(self._config_manager)
+            arms_section.add_widget(self._arms_picker)
+            self._container_layout.addWidget(arms_section)
+
+        # Lighting, which changes the screen and not Roblox
+        if sys.platform == 'win32' and hasattr(self._config_manager, 'brighten_enabled'):
+            light_section = CollapsibleSection(tr('modifications.section.lighting'), expanded=True)
+            self._brighten_controls = BrightenControls(self._config_manager)
+            light_section.add_widget(self._brighten_controls)
+            self._container_layout.addWidget(light_section)
 
         # Default Skyboxes
         sky_section = CollapsibleSection(

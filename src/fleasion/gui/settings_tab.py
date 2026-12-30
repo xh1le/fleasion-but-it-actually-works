@@ -577,6 +577,13 @@ class SettingsTab(QWidget):
         self._clear_cache_launch_chk.toggled.connect(self._on_clear_cache_launch_toggled)
         section.add_widget(self._clear_cache_launch_chk)
 
+        self._keep_studio_chk = QCheckBox(tr('settings.keep_studio_unmodified'))
+        self._keep_studio_chk.setChecked(self._config.keep_studio_unmodified)
+        self._keep_studio_chk.setToolTip(tr('settings.keep_studio_unmodified_hint'))
+        self._keep_studio_chk.toggled.connect(self._on_keep_studio_toggled)
+        self._keep_studio_chk.setVisible(self._config.uses_cache_injection)
+        section.add_widget(self._keep_studio_chk)
+
         self._lock_roblox_files_chk = QCheckBox(
             tr('ui.gui.settings_tab.lock_roblox_files_to_read_only')
         )
@@ -727,6 +734,7 @@ class SettingsTab(QWidget):
             (self._wire_preserving_chk, self._config.wire_preserving_passthrough),
             (self._auto_clear_cache_chk, self._config.auto_delete_cache_on_exit),
             (self._clear_cache_launch_chk, self._config.clear_cache_on_launch),
+            (self._keep_studio_chk, self._config.keep_studio_unmodified),
             (self._lock_roblox_files_chk, self._config.lock_roblox_files_read_only),
             (self._close_env_roblox_chk, self._config.close_env_proxy_roblox_on_exit),
             (self._run_on_boot_chk, self._config.run_on_boot),
@@ -860,6 +868,9 @@ class SettingsTab(QWidget):
             self._tray.set_proxy_features_enabled(checked)
         else:
             self._config.proxy_features_enabled = checked
+
+    def _on_keep_studio_toggled(self, checked: bool):
+        self._config.keep_studio_unmodified = checked
 
     def _on_upstream_mode_changed(self, *_args):
         self._config.upstream_transport_mode = self._upstream_mode_combo.currentData()

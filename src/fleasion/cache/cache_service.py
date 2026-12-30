@@ -21,7 +21,9 @@ import time
 from pathlib import Path
 
 from ..utils import log_buffer
+from ..utils.studio_cache import separate_studio_cache
 from .cache_applier import ApplyReport, CacheApplier
+from .studio_guard import paused_for_studio
 
 # How often a running pass checks whether the rules changed under it
 _RULE_CHECK_SECONDS = 0.5
@@ -131,6 +133,8 @@ class CacheReplacementService:
             bool(getattr(self._config_manager, 'proxy_features_enabled', True)),
             getattr(self._config_manager, 'custom_sky', ''),
             bool(getattr(self._config_manager, 'custom_sky_in_games', False)),
+            repr(getattr(self._config_manager, 'arms', None)),
+            paused_for_studio(self._config_manager),
             tuple(sorted(volumes.items())),
             tuple(sorted(map(repr, replacements.items()))),
             tuple(sorted(map(repr, removals))),
@@ -164,6 +168,7 @@ class CacheReplacementService:
 
     def _keep_applied(self, applier: CacheApplier) -> None:
         last_sig: dict[str, tuple[float, int]] = {}
+        self._separate_studio()
         last_rules = self._rules_signature()
         # Apply once at startup regardless of current cache state.
         retry = self._apply(applier, last_rules)
@@ -176,6 +181,7 @@ class CacheReplacementService:
             gap_elapsed = time.monotonic() - self._last_pass_at >= self._min_pass_gap
             forced = self._wake.is_set() or (retry and gap_elapsed)
             self._wake.clear()
+            self._separate_studio()
             # A rule toggled or edited takes effect at once, even with Roblox closed
             rules = self._rules_signature()
             if rules != last_rules:
@@ -193,6 +199,16 @@ class CacheReplacementService:
             # Re-read signatures: our own writes changed the cache file, and
             # we must not treat that as Roblox's next change.
             last_sig = self._signatures()
+
+    def _separate_studio(self) -> None:
+        """Give Studio its own cache; repeated, since each Studio update is a new folder."""
+        enabled = getattr(self._config_manager, 'keep_studio_unmodified', None)
+        if enabled is None:
+            return
+        try:
+            separate_studio_cache(bool(enabled))
+        except Exception as exc:
+            log_buffer.log('Studio', f'Separating the cache failed: {type(exc).__name__}: {exc}')
 
     def _apply(self, applier: CacheApplier, rules: int | None) -> bool:
         """Run one pass; return True when it has to be tried again."""

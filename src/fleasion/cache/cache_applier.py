@@ -33,22 +33,32 @@ import re
 import sqlite3
 import sys
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from ..utils import log_buffer
 from ..utils.paths import APP_CACHE_DIR, STORAGE_DB, STORAGE_DB_GDK
 from ..utils.roblox_auth import is_roblox_url
 from .applied_ledger import AppliedLedger
+from .arms import (
+    HIDDEN,
+    NORMAL,
+    PHANTOM_FORCES_ARMS,
+    PHANTOM_FORCES_PLACE,
+    ArmsChoice,
+    look_from_value,
+)
 from .asset_rows import KIND_HEADS, RAW, AssetRowFinder
 from .audio_volume import DEFAULT_VOLUME, change_volume, looks_like_audio
 from .index_store import IndexStore
 from .rbx_cache_key import TEXTURE_PACK_TYPE_ID, content_entry_id
 from .rbx_storage import KTX2_MAGIC, RbxStorage, fingerprint, ktx2_kvd, parse_rbxh
 from .replacement_store import ReplacementStore
+from .studio_guard import paused_for_studio
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -303,6 +313,7 @@ class ApplyReport:
     texturepack_maps_stripped: int = 0
     restored: int = 0  # entries put back because their rule was turned off
     restore_failed: int = 0  # entries still waiting to be put back
+    restore_seconds: float = 0.0
     interrupted: bool = False  # the rules changed or Fleasion closed mid-pass
     place_id: int | None = None
 
@@ -409,11 +420,18 @@ class CacheApplier:
         return self._place_override or self._active_place
 
     def _http_get(
-        self, url: str, *, with_place: bool = True, with_login: bool = True
+        self,
+        url: str,
+        *,
+        with_place: bool = True,
+        with_login: bool = True,
+        place_id: int | None = None,
     ) -> tuple[bytes | None, int]:
         import requests
 
-        headers = self._request_headers(url, with_place=with_place, with_login=with_login)
+        headers = self._request_headers(
+            url, with_place=with_place, with_login=with_login, place_id=place_id
+        )
         try:
             sess = requests.Session()
             sess.trust_env = False  # never route this through the dead proxy
@@ -426,14 +444,17 @@ class CacheApplier:
             log_buffer.log('Cache', f'Asset fetch error for {url}: {type(exc).__name__}: {exc}')
             return None, -1
 
-    def _request_headers(self, url: str, *, with_place: bool, with_login: bool) -> dict[str, str]:
+    def _request_headers(
+        self, url: str, *, with_place: bool, with_login: bool, place_id: int | None = None
+    ) -> dict[str, str]:
         headers = {'User-Agent': 'Roblox/WinInet'}
         # Configs can point at any site, so the login only ever goes to Roblox
         cookie = self._cookie() if with_login and is_roblox_url(url) else None
         if cookie:
             headers['Cookie'] = f'.ROBLOSECURITY={cookie}'
-        if with_place and self.place_id:
-            headers['Roblox-Place-Id'] = str(self.place_id)
+        place_id = place_id or self.place_id
+        if with_place and place_id:
+            headers['Roblox-Place-Id'] = str(place_id)
         return headers
 
     def _public_download(self, url: str) -> bytes | None:
@@ -451,7 +472,9 @@ class CacheApplier:
                 sess.trust_env = False
                 resp = sess.get(
                     url,
-                    headers=self._request_headers(url, with_place=True, with_login=True),
+                    headers=self._request_headers(
+                        url, with_place=True, with_login=True, place_id=self._asset_place(asset_id)
+                    ),
                     timeout=30,
                     allow_redirects=False,
                 )
@@ -463,8 +486,18 @@ class CacheApplier:
             return None
         return urlsplit(resp.headers.get('Location', '')).path.rsplit('/', 1)[-1], int(type_id)
 
+    def _asset_place(self, asset_id: int) -> int | None:
+        """Return the place an asset has to be asked for as.
+
+        The arms belong to one game, and are chosen before it is ever joined.
+        """
+        if asset_id in PHANTOM_FORCES_ARMS:
+            return self._place_override or PHANTOM_FORCES_PLACE
+        return self.place_id
+
     def _fetch_asset(self, asset_id: int, *, ktx2: bool) -> bytes | None:
-        key = (asset_id, ktx2, self.place_id)
+        place_id = self._asset_place(asset_id)
+        key = (asset_id, ktx2, place_id)
         cached = self._orig_cache.get(key)
         if cached is not None:
             return cached
@@ -473,7 +506,9 @@ class CacheApplier:
         url = _ASSET_URL.format(id=asset_id)
         if ktx2:
             url += '&contentRepresentationPriorityList=' + _KTX2_PRIORITY_LIST
-        data, _status = self._http_get(url)
+        # The place is only passed on when it differs from the one played last
+        other: dict[str, Any] = {} if place_id == self.place_id else {'place_id': place_id}
+        data, _status = self._http_get(url, **other)
         if data is None:
             self._failed_this_pass.add(key)
             return None
@@ -535,7 +570,23 @@ class CacheApplier:
             return data if data is not None else self._predownloaded(int(value))
         if mode == 'cdn':
             return self._http_get(str(value), with_place=False)[0]
+        if mode == 'arms':
+            return self._restyled_arm(str(value))
         return None
+
+    def _restyled_arm(self, value: str) -> bytes | None:
+        """Redraw one arm mesh; ``value`` is its asset id and the look."""
+        asset_id, _, look = value.partition('|')
+        original = self._fetch_asset(int(asset_id), ktx2=False)
+        if original is None:
+            return None
+        from .mesh_restyle import restyled_body
+
+        try:
+            return restyled_body(original, look_from_value(look))
+        except (ValueError, IndexError) as exc:
+            log_buffer.log('Cache', f'Could not redraw arm mesh {asset_id}: {exc}')
+            return None
 
     def _read_local(self, path: str) -> bytes | None:
         try:
@@ -590,6 +641,17 @@ class CacheApplier:
 
         return game_sky_replacements(name)
 
+    def _arm_jobs(self) -> list[tuple[int, str, object]]:
+        """Return the jobs for the arms the player picked, none for the normal ones."""
+        choice = getattr(self.config_manager, 'arms', None)
+        if not isinstance(choice, ArmsChoice) or choice.name == NORMAL:
+            return []
+        if choice.name == HIDDEN:
+            return [(asset_id, 'remove', None) for asset_id in PHANTOM_FORCES_ARMS]
+        return [
+            (asset_id, 'arms', f'{asset_id}|{choice.value}') for asset_id in PHANTOM_FORCES_ARMS
+        ]
+
     def _concrete_jobs(self):
         """Flatten enabled rules into jobs.
 
@@ -602,44 +664,50 @@ class CacheApplier:
         if not getattr(self.config_manager, 'proxy_features_enabled', True):
             # Proxy features off: no rule applies, so every replacement is undone
             return jobs, [], False
+        if paused_for_studio(self.config_manager):
+            # Studio reads the same cache, so nothing may be replaced meanwhile
+            return jobs, [], False
         replacements, removals, cdn, local = self.config_manager.get_all_replacements()
         get_volumes = getattr(self.config_manager, 'get_replacement_volumes', None)
         self._volumes = get_volumes() if callable(get_volumes) else {}
         skipped: list[tuple[object, str]] = []
         strip_texture_packs = False
-        # Picked by the player, so it wins over what a config does to a sky
+        # Picked by the player, so they win over what a config does to a sky or the arms
         sky = self._sky_images()
         jobs.extend((asset_id, 'sky', path) for asset_id, path in sky.items())
+        arms = self._arm_jobs()
+        jobs.extend(arms)
+        picked = sky.keys() | {asset_id for asset_id, _, _ in arms}
 
         def _is_concrete(key) -> bool:
             return isinstance(key, int) and key > _RESERVED_ASSET_TYPE_ID_MAX
 
-        def _is_sky(key) -> bool:
-            return isinstance(key, int) and key in sky
+        def _is_picked(key) -> bool:
+            return isinstance(key, int) and key in picked
 
         for key, target in replacements.items():
-            if _is_sky(key):
+            if _is_picked(key):
                 continue
             if _is_concrete(key):
                 jobs.append((key, 'id', int(target)))
             else:
                 skipped.append((key, 'type/slot selector'))
         for key, url in cdn.items():
-            if _is_sky(key):
+            if _is_picked(key):
                 continue
             if _is_concrete(key):
                 jobs.append((key, 'cdn', url))
             else:
                 skipped.append((key, 'type/slot selector'))
         for key, path in local.items():
-            if _is_sky(key):
+            if _is_picked(key):
                 continue
             if _is_concrete(key):
                 jobs.append((key, 'local', path))
             else:
                 skipped.append((key, 'type/slot selector'))
         for key in removals:
-            if _is_sky(key):
+            if _is_picked(key):
                 continue
             if _is_concrete(key):
                 jobs.append((key, 'remove', None))
@@ -775,7 +843,8 @@ class CacheApplier:
             if report.restored:
                 log_buffer.log(
                     'Cache',
-                    f'Replacements off: cleared {report.restored} replaced assets; '
+                    f'Replacements off: cleared {report.restored} replaced assets '
+                    f'in {report.restore_seconds:.0f} s; '
                     'rejoin the game or reopen Studio to see the originals',
                 )
             if report.restore_failed:
@@ -1122,6 +1191,7 @@ class CacheApplier:
     ) -> None:
         """Put back everything whose rule is off, recorded in the ledger or not."""
         rules_changed = active_rules != self._settled_rules
+        started = time.monotonic()
         for store in stores:
             try:
                 if active_rules:
@@ -1135,6 +1205,7 @@ class CacheApplier:
                 log_buffer.log(
                     'Cache', f'Restoring disabled rules failed: {type(exc).__name__}: {exc}'
                 )
+        report.restore_seconds = time.monotonic() - started
         if not report.restore_failed:
             self._settled_rules = active_rules
 
@@ -1161,6 +1232,8 @@ class CacheApplier:
         Roblox downloads the asset again. An entry that cannot be read or
         written now keeps its record, so the next pass tries again.
         """
+        # Dropped together: a commit for each of thousands takes far too long
+        to_drop: list[str] = []
         for entry_id, rec in self._ledger.records(store.db_path).items():
             if rec.rule in active_rules:
                 continue
@@ -1175,17 +1248,26 @@ class CacheApplier:
                     original = (
                         self._ledger.backup(store.db_path, entry_id) if rec.has_backup else None
                     )
-                    if original is not None:
-                        done = store.replace_entry_body(entry_id, original)
-                    else:
-                        done = store.delete_entry(entry_id)
-                    report.restored += int(done)
+                    if original is None:
+                        to_drop.append(entry_id)
+                        continue
+                    report.restored += int(store.replace_entry_body(entry_id, original))
             except (OSError, sqlite3.Error) as exc:
                 report.restore_failed += 1
                 log_buffer.log(
                     'Cache', f'Could not restore {entry_id}: {type(exc).__name__}: {exc}'
                 )
                 continue
+            self._ledger.forget(store.db_path, entry_id)
+        if not to_drop:
+            return
+        try:
+            report.restored += store.delete_entries(to_drop)
+        except sqlite3.Error as exc:
+            report.restore_failed += len(to_drop)
+            log_buffer.log('Cache', f'Could not drop {len(to_drop)} replaced assets: {exc}')
+            return
+        for entry_id in to_drop:
             self._ledger.forget(store.db_path, entry_id)
 
     def _drop_unrecorded(self, store: RbxStorage, active_rules: set[str]) -> int:

@@ -10,8 +10,9 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from fleasion.cache import cache_applier, cache_service
+from fleasion.cache import arms, cache_applier, cache_service, mesh_restyle, studio_guard
 from fleasion.cache.rbx_storage import MAGIC, RbxStorage, parse_rbxh, rbxh_checksum
+from mesh_samples import example_arm
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -20,6 +21,8 @@ ORIGINAL = b'original asset ' * 4
 LARGE_ORIGINAL = b'large original ' * 1000
 REPLACEMENT = b'replacement asset'
 ASSET_ID = 5000
+# The fixture replaces this
+_REAL_REPLACEMENT = cache_applier.CacheApplier._replacement_bytes
 
 
 class _Config:
@@ -122,9 +125,7 @@ def test_turning_off_clears_without_reading_the_whole_cache(
     assert _body(cache, _entry_id(2)) is None
 
 
-def test_turning_off_clears_replacements_saved_as_originals(
-    cache: Path, tmp_path: Path
-) -> None:
+def test_turning_off_clears_replacements_saved_as_originals(cache: Path, tmp_path: Path) -> None:
     config, _applier = _replaced(cache)
     for backup in (tmp_path / 'applied').rglob('*.bin'):
         backup.write_bytes(b'an older replacement')
@@ -255,3 +256,65 @@ def _wait_for(db: Path, body: bytes | None, timeout: float = 8.0) -> bool:
             return True
         time.sleep(0.05)
     return False
+
+
+def test_turning_one_rule_off_drops_its_assets_together(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    applier = cache_applier.CacheApplier(_Config(), None)
+    ids = [_entry_id(number) for number in range(100, 160)]
+    for number in range(100, 160):
+        _add(cache, number, REPLACEMENT)
+    for entry_id in ids:
+        applier._ledger.note(
+            cache, entry_id, 'off' if entry_id != ids[0] else 'on', b'', REPLACEMENT
+        )
+    monkeypatch.setattr(RbxStorage, 'delete_entry', lambda *_args: pytest.fail('one by one'))
+    monkeypatch.setattr(applier._ledger, 'backup', lambda *_args: None)
+    report = cache_applier.ApplyReport()
+
+    with RbxStorage(cache) as store:
+        applier._restore_disabled(store, {'on'}, report)
+
+    assert report.restored == len(ids) - 1
+    assert _body(cache, ids[0]) == REPLACEMENT
+    assert all(_body(cache, entry_id) is None for entry_id in ids[1:])
+    assert list(applier._ledger.records(cache)) == ids[:1]
+    assert _body(cache, _entry_id(1)) == ORIGINAL
+
+
+def test_arms_go_into_the_cache_and_come_out_when_studio_opens(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    arm = arms.PHANTOM_FORCES_ARMS[0]
+    original = mesh_restyle.write_mesh(example_arm())
+    _add(cache, 7, original)
+    studio = {'open': False}
+    monkeypatch.setattr(studio_guard, 'studio_shares_cache', lambda: studio['open'])
+    monkeypatch.setattr(arms, 'PHANTOM_FORCES_ARMS', (arm,))
+    monkeypatch.setattr(cache_applier, 'PHANTOM_FORCES_ARMS', (arm,))
+    monkeypatch.setattr(
+        cache_applier.CacheApplier, '_original_candidate_bodies', lambda *_args: [original]
+    )
+    monkeypatch.setattr(
+        cache_applier.CacheApplier, '_fetch_asset', lambda *_args, **_kwargs: original
+    )
+    monkeypatch.setattr(cache_applier.CacheApplier, '_replacement_bytes', _REAL_REPLACEMENT)
+    config = _Config()
+    config.arms = arms.ArmsChoice('outline', arms.PRESETS['outline'])  # type: ignore[attr-defined]
+    config.keep_studio_unmodified = True  # type: ignore[attr-defined]
+    applier = cache_applier.CacheApplier(config, None)
+
+    applier.apply()
+    written = _body(cache, _entry_id(7))
+    assert written == mesh_restyle.restyled_body(original, arms.PRESETS['outline'])
+
+    config.arms = arms.ArmsChoice('rainbow', arms.PRESETS['rainbow'])  # type: ignore[attr-defined]
+    applier.apply()
+    written = _body(cache, _entry_id(7))
+    assert written == mesh_restyle.restyled_body(original, arms.PRESETS['rainbow'])
+
+    studio['open'] = True
+    applier.apply()
+    assert _body(cache, _entry_id(7)) in {None, original}
+    assert _body(cache, _entry_id(1)) == ORIGINAL
